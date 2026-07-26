@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collaborative Assembly Cell Simulator | Abubakr Faez</title>
+<style>
+  :root{
+    --ink:#06131B; --grid:#0E2735; --ghost:#2E7591; --hi:#F0A62B;
+    --path:#8FD6E8; --text:#EAF4F8; --muted:#7E9DAB; --stop:#E4573D; --ok:#4FBF8B;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--ink); color:var(--text);
+    font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+    display:flex; flex-direction:column; align-items:center; padding:24px 16px 48px;
+  }
+  h1{
+    font-family:Georgia,"Times New Roman",serif; font-size:30px; font-weight:700;
+    margin:0 0 6px; letter-spacing:-.4px;
+  }
+  .eyebrow{font-size:11px; letter-spacing:3.4px; color:var(--muted); margin-bottom:14px}
+  .wrap{width:100%; max-width:940px}
+  .rule{height:2px; background:var(--hi); width:44px; margin:0 0 18px}
+  canvas{
+    width:100%; height:auto; display:block; border:1px solid #16394C;
+    border-radius:2px; background:var(--ink); touch-action:none;
+  }
+  .hud{
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr));
+    gap:1px; background:#16394C; border:1px solid #16394C; border-top:none;
+  }
+  .cellbox{background:var(--ink); padding:11px 13px}
+  .k{font-size:9.5px; letter-spacing:2.2px; color:var(--muted)}
+  .v{font-size:19px; margin-top:4px; color:var(--text)}
+  .v.hi{color:var(--hi)} .v.stop{color:var(--stop)} .v.ok{color:var(--ok)}
+  .foot{
+    display:flex; flex-wrap:wrap; gap:18px; margin-top:18px;
+    font-size:12px; color:var(--muted); line-height:1.7;
+  }
+  .foot b{color:var(--path); font-weight:400}
+  button{
+    font:inherit; font-size:12px; letter-spacing:1.6px; background:transparent;
+    color:var(--hi); border:1px solid var(--hi); padding:8px 16px;
+    cursor:pointer; border-radius:2px; margin-top:16px;
+  }
+  button:hover{background:var(--hi); color:var(--ink)}
+  button:focus-visible{outline:2px solid var(--path); outline-offset:2px}
+  a{color:var(--path)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">ISO/TS 15066 &nbsp;/&nbsp; SPEED AND SEPARATION MONITORING</div>
+  <h1>Collaborative Assembly Cell</h1>
+  <div class="rule"></div>
+
+  <canvas id="c" width="900" height="520" aria-label="Top view of a collaborative robot assembly cell"></canvas>
+
+  <div class="hud">
+    <div class="cellbox"><div class="k">UNITS BUILT</div><div class="v hi" id="hUnits">0</div></div>
+    <div class="cellbox"><div class="k">AVG CYCLE</div><div class="v" id="hCycle">--</div></div>
+    <div class="cellbox"><div class="k">PROJECTED / DAY</div><div class="v" id="hDay">--</div></div>
+    <div class="cellbox"><div class="k">SAFETY STATE</div><div class="v ok" id="hSafe">FULL SPEED</div></div>
+    <div class="cellbox"><div class="k">ROBOT STATE</div><div class="v" id="hState">IDLE</div></div>
+    <div class="cellbox"><div class="k">STOPS</div><div class="v" id="hStops">0</div></div>
+  </div>
+
+  <button id="reset">RESET RUN</button>
+
+  <div class="foot">
+    <div>
+      <b>You are the operator.</b> Move with the mouse or your finger.<br>
+      Touch the <b>blank rack</b> to collect a part, then carry it to the <b>load point</b> on the conveyor.
+    </div>
+    <div>
+      <b>Green zone</b> full speed &nbsp;·&nbsp; <b>Amber zone</b> reduced speed<br>
+      <b>Red zone</b> protective stop. Every stop costs you cycle time.
+    </div>
+    <div>
+      Target: <b>75 s cycle, 200 units per day</b><br>
+      Time compressed 10x. Press <b>space</b> for emergency stop.
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var cv = document.getElementById("c"), g = cv.getContext("2d");
+  var W = 900, H = 520;
+
+  var C = { ink:"#06131B", grid:"#0E2735", ghost:"#2E7591", hi:"#F0A62B",
+            path:"#8FD6E8", text:"#EAF4F8", muted:"#7E9DAB",
+            stop:"#E4573D", ok:"#4FBF8B" };
+
+  // ---- cell layout (top view) -------------------------------------------
+  var BASE = {x:450, y:300};
+  var L1 = 105, L2 = 95;
+  var R_STOP = 118, R_SLOW = 190;
+
+  var LOAD   = {x:278, y:300};   // operator drops blanks here
+  var PICK   = {x:332, y:300};   // robot picks from end of conveyor
+  var FIXTURE= {x:450, y:152};   // assembly station
+  var OUTFEED= {x:604, y:378};   // finished unit leaves here
+  var RACK   = {x:108, y:452};   // blank store, safely outside all zones
+
+  var TIME_SCALE = 10;           // 1 simulated second represents 10 real seconds
+
+  // ---- state -------------------------------------------------------------
+  var op, arm, belt, robot, stats, estop, tPrev;
+
+  function reset(){
+    op = {x:150, y:452, carrying:false};
+    arm = {q1:-2.2, q2:1.5, grip:false};
+    belt = [];
+    robot = {state:"IDLE", target:null, dwell:0, held:false, cycleStart:0};
+    stats = {units:0, stops:0, cycleSum:0, cycleN:0, t:0, wasStopped:false};
+    estop = false;
+    tPrev = performance.now();
+  }
+
+  // ---- geometry helpers --------------------------------------------------
+  function dist(a,b){ var dx=a.x-b.x, dy=a.y-b.y; return Math.sqrt(dx*dx+dy*dy); }
+
+  function ik(tx,ty){
+    // 2-link planar inverse kinematics, elbow-up branch
+    var dx = tx-BASE.x, dy = ty-BASE.y;
+    var r = Math.min(Math.sqrt(dx*dx+dy*dy), L1+L2-0.5);
+    r = Math.max(r, Math.abs(L1-L2)+0.5);
+    var c2 = (r*r - L1*L1 - L2*L2) / (2*L1*L2);
+    c2 = Math.max(-1, Math.min(1, c2));
+    var q2 = -Math.acos(c2);
+    var q1 = Math.atan2(dy,dx) - Math.atan2(L2*Math.sin(q2), L1 + L2*Math.cos(q2));
+    return {q1:q1, q2:q2};
+  }
+
+  function tip(){
+    var x = BASE.x + L1*Math.cos(arm.q1) + L2*Math.cos(arm.q1+arm.q2);
+    var y = BASE.y + L1*Math.sin(arm.q1) + L2*Math.sin(arm.q1+arm.q2);
+    return {x:x, y:y};
+  }
+
+  function norm(a){ while(a> Math.PI) a-=2*Math.PI; while(a<-Math.PI) a+=2*Math.PI; return a; }
+
+  function driveTo(target, rate, dt){
+    var s = ik(target.x, target.y);
+    var e1 = norm(s.q1-arm.q1), e2 = norm(s.q2-arm.q2);
+    var step = rate*dt;
+    arm.q1 += Math.max(-step, Math.min(step, e1));
+    arm.q2 += Math.max(-step, Math.min(step, e2));
+    return Math.abs(e1) < 0.02 && Math.abs(e2) < 0.02;
+  }
+
+  // ---- safety ------------------------------------------------------------
+  function safety(){
+    if (estop) return {name:"E-STOP", k:0, col:C.stop};
+    var d = dist(op, BASE);
+    if (d < R_STOP) return {name:"PROTECTIVE STOP", k:0, col:C.stop};
+    if (d < R_SLOW) return {name:"REDUCED SPEED", k:0.35, col:C.hi};
+    return {name:"FULL SPEED", k:1, col:C.ok};
+  }
+
+  // ---- simulation --------------------------------------------------------
+  function step(dt){
+    stats.t += dt;
+
+    // conveyor transport
+    for (var i=0;i<belt.length;i++){
+      var b = belt[i];
+      if (b.x < PICK.x - (i*22)) b.x = Math.min(b.x + 46*dt, PICK.x - i*22);
+    }
+
+    var sf = safety();
+    if (sf.k === 0 && !stats.wasStopped && robot.state !== "IDLE"){
+      stats.stops++; stats.wasStopped = true;
+    }
+    if (sf.k > 0) stats.wasStopped = false;
+    if (sf.k === 0) return;
+
+    var rate = 2.4 * sf.k;
+    var ready = belt.length > 0 && Math.abs(belt[0].x - PICK.x) < 1.5;
+
+    switch(robot.state){
+      case "IDLE":
+        driveTo({x:BASE.x+150, y:BASE.y-40}, rate*0.8, dt);
+        if (ready){ robot.state = "REACH_PICK"; }
+        break;
+      case "REACH_PICK":
+        if (driveTo(PICK, rate, dt)) { robot.state = "GRIP"; robot.dwell = 0.28; }
+        break;
+      case "GRIP":
+        robot.dwell -= dt;
+        if (robot.dwell <= 0){
+          if (belt.length) belt.shift();
+          robot.held = true; arm.grip = true; robot.state = "TO_FIXTURE";
+        }
+        break;
+      case "TO_FIXTURE":
+        if (driveTo(FIXTURE, rate, dt)) { robot.state = "ASSEMBLE"; robot.dwell = 1.5; }
+        break;
+      case "ASSEMBLE":
+        robot.dwell -= dt;
+        if (robot.dwell <= 0) robot.state = "TO_OUTFEED";
+        break;
+      case "TO_OUTFEED":
+        if (driveTo(OUTFEED, rate, dt)) { robot.state = "RELEASE"; robot.dwell = 0.3; }
+        break;
+      case "RELEASE":
+        robot.dwell -= dt;
+        if (robot.dwell <= 0){
+          robot.held = false; arm.grip = false;
+          stats.units++;
+          stats.cycleSum += (stats.t - robot.cycleStart) * TIME_SCALE;
+          stats.cycleN++;
+          robot.cycleStart = stats.t;
+          robot.state = "IDLE";
+        }
+        break;
+    }
+  }
+
+  // ---- drawing -----------------------------------------------------------
+  function grid(){
+    g.strokeStyle = C.grid; g.lineWidth = 1; g.globalAlpha = 0.5;
+    for (var x=0;x<=W;x+=30){ g.beginPath(); g.moveTo(x,0); g.lineTo(x,H); g.stroke(); }
+    for (var y=0;y<=H;y+=30){ g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); }
+    g.globalAlpha = 1;
+  }
+
+  function zone(r, col, alpha){
+    g.beginPath(); g.arc(BASE.x, BASE.y, r, 0, Math.PI*2);
+    g.fillStyle = col; g.globalAlpha = alpha; g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = col; g.globalAlpha = 0.55; g.lineWidth = 1.4;
+    g.setLineDash([5,7]); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+  }
+
+  function label(x,y,t,col,size,align){
+    g.font = (size||10)+"px ui-monospace, Menlo, Consolas, monospace";
+    g.fillStyle = col; g.textAlign = align||"center"; g.textBaseline = "middle";
+    g.fillText(t,x,y); g.textAlign = "left";
+  }
+
+  function station(x,y,w,h,t,col){
+    g.strokeStyle = col; g.lineWidth = 1.6; g.globalAlpha = 0.8;
+    g.strokeRect(x-w/2, y-h/2, w, h); g.globalAlpha = 1;
+    label(x, y-h/2-11, t, col, 9.5);
+  }
+
+  function draw(){
+    g.clearRect(0,0,W,H);
+    g.fillStyle = C.ink; g.fillRect(0,0,W,H);
+    grid();
+
+    zone(R_SLOW, C.hi, 0.05);
+    zone(R_STOP, C.stop, 0.08);
+    label(BASE.x, BASE.y-R_SLOW-13, "REDUCED SPEED ZONE", C.hi, 9.5);
+    label(BASE.x, BASE.y-R_STOP+16, "PROTECTIVE STOP", C.stop, 9.5);
+
+    // conveyor
+    g.strokeStyle = C.ghost; g.globalAlpha = 0.75; g.lineWidth = 2;
+    g.strokeRect(150, 284, 190, 32); g.globalAlpha = 1;
+    g.globalAlpha = 0.35; g.lineWidth = 1;
+    for (var x=160; x<340; x+=16){ g.beginPath(); g.moveTo(x,284); g.lineTo(x,316); g.stroke(); }
+    g.globalAlpha = 1;
+    label(245, 272, "INFEED CONVEYOR", C.ghost, 9.5);
+
+    station(FIXTURE.x, FIXTURE.y, 74, 50, "FIXTURE / NUTRUNNER", C.ghost);
+    station(OUTFEED.x, OUTFEED.y, 66, 46, "OUTFEED", C.ghost);
+    station(RACK.x, RACK.y, 66, 52, "BLANK RACK", C.path);
+
+    // load point
+    g.beginPath(); g.arc(LOAD.x, LOAD.y, 14, 0, Math.PI*2);
+    g.strokeStyle = C.path; g.lineWidth = 1.4; g.setLineDash([3,4]);
+    g.stroke(); g.setLineDash([]);
+    label(LOAD.x, LOAD.y+27, "LOAD POINT", C.path, 9.5);
+
+    // blanks on the belt
+    for (var i=0;i<belt.length;i++){
+      g.fillStyle = C.path; g.globalAlpha = 0.85;
+      g.fillRect(belt[i].x-7, belt[i].y-7, 14, 14); g.globalAlpha = 1;
+    }
+
+    // arm
+    var j1 = {x:BASE.x + L1*Math.cos(arm.q1), y:BASE.y + L1*Math.sin(arm.q1)};
+    var t = tip();
+    var sf = safety();
+    g.strokeStyle = sf.k === 0 ? C.stop : C.hi;
+    g.lineWidth = 7; g.lineCap = "round"; g.lineJoin = "round";
+    g.beginPath(); g.moveTo(BASE.x,BASE.y); g.lineTo(j1.x,j1.y); g.lineTo(t.x,t.y); g.stroke();
+    [ [BASE.x,BASE.y,9], [j1.x,j1.y,6] ].forEach(function(j){
+      g.beginPath(); g.arc(j[0],j[1],j[2],0,Math.PI*2);
+      g.fillStyle = C.ink; g.fill(); g.lineWidth = 3; g.stroke();
+    });
+    if (robot.held){ g.fillStyle = C.path; g.fillRect(t.x-7, t.y-7, 14, 14); }
+    label(BASE.x, BASE.y+26, "UR5e", C.muted, 9.5);
+
+    // operator
+    g.beginPath(); g.arc(op.x, op.y, 13, 0, Math.PI*2);
+    g.fillStyle = C.ink; g.fill();
+    g.strokeStyle = sf.col; g.lineWidth = 2.4; g.stroke();
+    if (op.carrying){ g.fillStyle = C.path; g.fillRect(op.x-5, op.y-22, 10, 10); }
+    label(op.x, op.y+26, "OPERATOR", sf.col, 9);
+  }
+
+  // ---- hud ---------------------------------------------------------------
+  function hud(){
+    var sf = safety();
+    document.getElementById("hUnits").textContent = stats.units;
+    var avg = stats.cycleN ? (stats.cycleSum/stats.cycleN) : 0;
+    document.getElementById("hCycle").textContent = stats.cycleN ? avg.toFixed(1)+" s" : "--";
+    var el = document.getElementById("hCycle");
+    el.className = "v" + (stats.cycleN ? (avg <= 75 ? " ok" : " stop") : "");
+    var day = stats.cycleN ? Math.floor(15000/avg) : 0;   // 75 s takt yields the 200 unit target
+    var dEl = document.getElementById("hDay");
+    dEl.textContent = stats.cycleN ? day : "--";
+    dEl.className = "v" + (stats.cycleN ? (day >= 200 ? " ok" : " stop") : "");
+    var s = document.getElementById("hSafe");
+    s.textContent = sf.name;
+    s.className = "v" + (sf.k === 1 ? " ok" : sf.k === 0 ? " stop" : " hi");
+    document.getElementById("hState").textContent = robot.state.replace(/_/g," ");
+    document.getElementById("hStops").textContent = stats.stops;
+  }
+
+  // ---- input -------------------------------------------------------------
+  function pointer(ev){
+    var r = cv.getBoundingClientRect();
+    var p = ev.touches ? ev.touches[0] : ev;
+    op.x = Math.max(14, Math.min(W-14, (p.clientX - r.left) * (W/r.width)));
+    op.y = Math.max(14, Math.min(H-14, (p.clientY - r.top ) * (H/r.height)));
+
+    if (!op.carrying && dist(op, RACK) < 46) op.carrying = true;
+    if (op.carrying && dist(op, LOAD) < 24 && belt.length < 4){
+      op.carrying = false;
+      belt.push({x:LOAD.x, y:LOAD.y});
+    }
+  }
+  cv.addEventListener("mousemove", pointer);
+  cv.addEventListener("touchmove", function(e){ e.preventDefault(); pointer(e); }, {passive:false});
+  cv.addEventListener("touchstart", function(e){ e.preventDefault(); pointer(e); }, {passive:false});
+  document.addEventListener("keydown", function(e){
+    if (e.code === "Space"){ e.preventDefault(); estop = !estop; }
+  });
+  document.getElementById("reset").addEventListener("click", reset);
+
+  // ---- loop --------------------------------------------------------------
+  function loop(now){
+    var dt = Math.min((now - tPrev)/1000, 0.05);
+    tPrev = now;
+    step(dt); draw(); hud();
+    requestAnimationFrame(loop);
+  }
+
+  reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
