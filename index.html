@@ -311,7 +311,7 @@
     document.getElementById("hCycle").textContent = stats.cycleN ? avg.toFixed(1)+" s" : "--";
     var el = document.getElementById("hCycle");
     el.className = "v" + (stats.cycleN ? (avg <= 75 ? " ok" : " stop") : "");
-    var day = stats.cycleN ? Math.floor(15000/avg) : 0;   // 75 s takt yields the 200 unit target
+    var day = stats.cycleN ? Math.floor(15000/avg) : 0;   // a 75 s cycle time yields the 200 unit target
     var dEl = document.getElementById("hDay");
     dEl.textContent = stats.cycleN ? day : "--";
     dEl.className = "v" + (stats.cycleN ? (day >= 200 ? " ok" : " stop") : "");
