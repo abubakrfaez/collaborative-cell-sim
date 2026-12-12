@@ -41,10 +41,12 @@ The layout follows a semi-automated assembly cell for a belt roller support, des
 - The zone sizes, robot speeds and pauses are chosen for the demonstration. They are not the scanner settings or robot program of the real cell.
 - The parts per day figure assumes the production time of the real target: 200 units at 75 s, about 4.2 hours.
 
+## How it works
+
+The arm uses two-link inverse kinematics, the robot's sequence is a state machine, and the safety state comes from the operator's distance to the robot base.
+
 ## Run it yourself
 
-The simulator is one file, `index.html`, with no libraries and no build step. Download it and open it in any modern browser.
-
-It is written in HTML, CSS and plain JavaScript, and drawn on a canvas. The arm uses two-link inverse kinematics, the robot's sequence is a state machine, and the safety state comes from the operator's distance to the robot base.
+The simulator is a single file, `index.html`. Download it and open it in any modern browser. There is nothing to install.
 
 More projects: [github.com/abubakrfaez](https://github.com/abubakrfaez)

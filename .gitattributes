@@ -1,0 +1,2 @@
+# Keep the page out of GitHub's language statistics
+index.html linguist-detectable=false
